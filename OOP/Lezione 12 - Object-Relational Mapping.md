@@ -509,8 +509,8 @@ public class App {
 		VehicleInspection i2 = new VehicleInspection(v1, "aa34", LocalDate.of(2026,10,20));
 		
 		//Create the webserver to see qwhat happens in the database
-		//Web console of H2
-		Server s = Server.createWebServer("-web").start();
+		//Web console of H2, localhost:8082
+		Server s = Server.createWebServer("-web", "-webDaemon").start();
 		
 		//Persistence
 		//We need an entity manager
@@ -524,17 +524,20 @@ public class App {
 		//Now I can do stuff on db, starting inserting data
 		t.begin();
 		
+		//Mark to write in the db
 		em.persist(v1);
 		em.persist(r1);
 		em.persist(i1);
 		em.persist(i2);
 		
+		//Write in the db
 		t.commit();
 		//We have now written stuff in the database
 		
 		//Close the session (persistence context)
 		em.close()
 		
+		//reopen the session
 		em = emf.createEntityManager();
 		Vehicle loadedV = em.find(Vehicle.class, 1) //class, primary key;
 		//Here I can see thedata of the car and inspections, even if it's LAZY
@@ -554,9 +557,460 @@ public class App {
 		This way it works, because we're fetching all the data 
 		related to the object we requested
 		*/
-		IO.println(loadedV);
+		IO.println(loadedV);		
+		
+		...
 		
 		s.stop(); //Stop the server
 	}
+}
+```
+#### Query
+Query is the JPA interface used to execute queries. Its implementation is provided by the JPA provider
+- **TypedQuery**\<T> is a query subtype, it ensures type safety by specifying the return type 
+- Created through EntityManager, it represents a compiled query ready for execution
+- Supports different query types: JPQL, Named Queries, Native Queries
+##### Creation
+EntityManager provides methods to create untyped generic query objects. 
+- **createQuery**(String qlString): creates a JPQL query
+- createNamedQuery -> We won't use it
+- **createNativeQuery**(String sqlString): creates a query using raw SQL
+- **createNativeQuery**(String sqlString, String resultSetMapping): executes a native query using a custom mapping
+>We don't use the Native.
+>For these Query objects result type is not enforced at compile time, so manual casting may be required.
+##### Configuration
+The Query interface provides methods to configure and customize queries before execution.
+Parameters can be assigned using named or positional parameters:
+```java
+Query query = em.createQuery("SELECT u FROM User u WHERE u.age > ?1 AND u.name = ?2");
+query.setParameter(1, 30); //Substitute ?1 with 30
+query.setParameter(2, "Bob");
+```
+##### Execution
+Once a query is configured, it must be executed to retrieve results
+These are the most common method that execute a query and get the results
+- **getResultList**(): retrieves multiple results; return type depends on the query type and operation:
+- **getResultStream**(): similar to the previous, but it returns a Stream instead of a List
+- **getSingleResult**(): retrieves a single result; return type depends on the query type and operation:
+- **executeUpdate**(): executes UPDATE or DELETE queries; returns the number of affected rows
+##### Results
+The result type depends on the query type and on the selection it performs 
+- TypedQuery\<T> returns objects of type T
+- Standard Query returns Object or Object[] when selecting multiple fields
+- Partial field projections return Object[] (each element corresponds to a selected field)
+- Aggregates (SUM, COUNT, etc.) return a Number, but the actual type depends on the database. Explicit casting is required
+#### JPQL
+Java Persistence Query Language.
+Operates on JPA entities and their attributes.
+JPQL queries are translated into SQL by the JPA provider, making them database-independent
+Supports SELECT, UPDATE, DELETE operations, but does not allow INSERT statements
+- entities are persisted using EntityManager.persist()
+
+JPQL enables navigating entity relationships using JOIN, FETCH, and path expressions
+Queries can be statically defined (Named Queries) or dynamically created at runtime
+
+##### Query Structure
+Queries must use entity class names and field names, not database-specific identifiers.
+
+The alias is required when using conditions or sorting
+Joins are based on entity relationships instead of foreign keys
+Type-safe navigation through associations.
+
+Example:
+```java
+@Entity
+public class User {
+
+    @Id private Long id;
+    private String name;
+    private int age;
+
+    @OneToMany(mappedBy = "user")
+    private List<Order> orders;
+
+}
+
+@Entity
+public class Order {
+
+    @Id 
+    private Long id;
+    private String status;
+
+    @ManyToOne
+    @JoinColumn(name = "user_id")
+    private User user;
+
+}
+```
+```sql
+SELECT u 
+FROM User u 
+JOIN u.orders o 
+WHERE o.status='SHIPPED'
+ORDER BY u.name ASC
+```
+
+>In the previous example (class example)
+```java
+...
+//Example QUERY JPQL
+em = emf.createEntityManager();
+TypedQuery<Vehicle> q = em.createQuery("Select v from Vehicle v" + 
+							" left join fetch v.inspections" + 
+							"join v.certificate c" + 
+							"where c.plateNumber = :plateNumber", vehicle.class;
+
+q.setParameter("plateNumber", "AA234BB"); 
+Vehicle vq = q.getSingleResult(); 
+em.close();
+
+IO.println(vq); //Should not give error, idk why
+...	
+```
+#### JPAUtil
+Utility class, we don't want it to create new objects, but it has to provide some utilities methods.
+
+```java
+//JPAUtil.java
+package it.polito.oop.orm; 
+import java.sql.SQLException; 
+import java.util.function.Consumer; 
+import org.h2.tools.Server; 
+import jakarta.persistence.EntityManager; 
+import jakarta.persistence.EntityManagerFactory; 
+import jakarta.persistence.EntityTransaction; 
+import jakarta.persistence.Persistence; 
+
+public class JPAUtil { 
+	static final String PU = "example"; // unico cambio: nome della PU di orm-main 
+	private static EntityManagerFactory emf; 
+	private static EntityManager em; 
+	
+	private JPAUtil() {} // utility class cannot be instantiated 
+	
+	public static EntityManager getEntityManager(){ 
+		if(emf==null || !emf.isOpen()){ 
+			emf = Persistence.createEntityManagerFactory(PU); 
+			try { 
+				Server.createWebServer("-web","-webDaemon").start(); 
+				IO.println("H2 Console server accessible at: http://localhost:8082"); 
+			} catch (SQLException _) { 
+				IO.println("Could not create H2 console server"); 
+			} 
+		} 
+		if(em==null || !em.isOpen()){ 
+			em = emf.createEntityManager(); 
+		} 
+		return em; 
+	} 
+	
+	
+	public static void transaction(Consumer<EntityManager> action) { 
+		EntityManager em = getEntityManager(); 
+		EntityTransaction t = em.getTransaction(); 
+		t.begin(); 
+		action.accept(em); 
+		t.commit(); 
+	} 
+	
+	public static void close(){ 
+		if(em!=null && em.isOpen()){ 
+			em.close(); 
+		} 
+		
+		if(emf!=null && emf.isOpen()){ 
+			emf.close(); 
+		} 
+	} 
+}
+```
+
+The previous code become:
+```java
+package it.polito.oop.orm; 
+import java.sql.SQLException; 
+import java.time.LocalDate; 
+import jakarta.persistence.EntityManager; 
+
+public class App { 
+
+void main() throws SQLException{ 
+	Vehicle v1 = new Vehicle("Ford", "Kuda", "Paul Red"); 
+	RegCertificate r1 = new RegCertificate("AA234BB", 123, 70); 
+	VehicleInspection i1 = new VehicleInspection(v1, "aa12", LocalDate.of(2024,10,20)); 
+	VehicleInspection i2 = new VehicleInspection(v1, "aa34", LocalDate.of(2026,10,20)); 
+	
+	v1.setCertificate(r1); 
+	
+	JPAUtil.transaction(em -> { 
+		em.persist(v1); 
+		em.persist(r1); 
+		em.persist(i1); 
+		em.persist(i2); 
+	}); 
+	
+	JPAUtil.getEntityManager().close(); // close the session 
+	
+	//---- later ... 
+	
+	EntityManager em = JPAUtil.getEntityManager(); // new session 
+	
+	Vehicle loaded = em.find(Vehicle.class, 1L); 
+	
+	// lazy, collection has to be loaded before closing the session 
+	IO.println(loaded); 
+	IO.println(loaded.getCertificate()); } }`
+```
+
+>It's the same we have just reorganized the code, using the Utils class.
+>We can still optimize the writing of the code.
+#### Repository Pattern
+The Repository Pattern is an architectural pattern that provides an abstraction layer between the application’s business logic and the database.
+
+It defines a dedicated component responsible for retrieving, persisting, and managing entities, ensuring that data access operations are encapsulated and decoupled from other parts of the system.
+
+>It's responsible of the CRUD operations:
+- Create
+- Read
+- Update
+- Delete
+
+JPA does not define a repository concept, so you got to build your own, starting from a generic Repository:
+##### Generic Repository
+Since JPA does not define a repository concept, a Generic Repository is a way to standardize common database operations
+ 
+ A Generic Repository class defines reusable methods using Java Generics, making it adaptable to different entity types
+
+It allows to centralize basic CRUD operations for any entity type, avoiding code duplication
+- Create, update, and delete operations can be fully generalized, as they follow the same persistence logic for any entity
+
+>This approach ensures that basic persistence logic is implemented once, and specific repositories can extend it for more advanced queries.
+```java
+//GenericRepository.java
+package it.polito.oop.orm;
+
+import java.util.List;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.stream.Stream;
+
+import jakarta.persistence.Entity;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.EntityTransaction;
+
+public class GenericRepository<E, I> {
+  protected static final boolean DEBUG = true;
+  private final Class<E> entityClass; //specify for which class is working
+  protected final String entityName; // Name of the entity
+
+  public GenericRepository(Class<E> entityClass) {
+    Objects.requireNonNull(entityClass);
+    this.entityClass = entityClass;
+    entityName = getEntityName(entityClass);
+  }
+
+	//Fundamental Operations (CRUD)
+
+  protected static String getEntityName(Class<?> entityClass){
+    Entity ea = entityClass.getAnnotation(jakarta.persistence.Entity.class);
+    if(ea==null) throw new IllegalArgumentException("Class " + entityClass.getName() + " must be annotated as @Entity");
+    if(ea.name().isEmpty()) return entityClass.getSimpleName();
+    return ea.name();
+  }
+
+  public Optional<E> findById(I id) {
+    if(DEBUG) IO.println("Find " + entityName + " by id: " + id);
+    try(EntityManager em = JPAUtil.getEntityManager()){
+        E entity = em.find(entityClass, id);
+        return Optional.ofNullable(entity);
+    }
+  }
+
+  public List<E> findAll() {
+    try(EntityManager em = JPAUtil.getEntityManager()){
+        return em.createQuery("SELECT e FROM " + entityName + " e", entityClass).getResultList();
+    }
+  }
+
+  public Stream<E> streamAll() {
+    try(EntityManager em = JPAUtil.getEntityManager()){
+        return em.createQuery("SELECT e FROM " + entityName + " e", entityClass).getResultStream();
+    }
+  }
+
+  public void save(E... entities) {
+    if(DEBUG) System.out.println("Save " + entityName + ": " + entities.length);
+    EntityTransaction tx = null;
+    try(EntityManager em = JPAUtil.getEntityManager()){
+        tx = em.getTransaction();
+        tx.begin();
+        for(E entity : entities){
+            em.persist(entity);
+        }
+        tx.commit();
+    } catch (RuntimeException ex) {
+      if (tx!=null && tx.isActive())
+        tx.rollback();
+      throw ex;
+    }
+  }
+
+  public void update(E... entities) {
+    if(DEBUG) IO.println("Update " + entityName + ": " + entities.length);
+    EntityTransaction tx = null;
+    try(EntityManager em = JPAUtil.getEntityManager()){
+        tx = em.getTransaction();
+        tx.begin();
+        for(E entity : entities){
+            em.merge(entity);
+        }
+        tx.commit();
+    } catch (RuntimeException ex) { //If an error occure, you rollback()
+        if (tx!=null && tx.isActive())
+            tx.rollback();
+        throw ex;
+    }
+  }
+
+  public void delete(E... entities) {
+    if(DEBUG) IO.println("Delete " + entities.length + " entities " + entityName);
+    EntityTransaction tx = null;
+    try(EntityManager em = JPAUtil.getEntityManager()){
+        tx = em.getTransaction();
+        tx.begin();
+        for(E entity : entities){
+            em.remove(em.contains(entity) ? entity : em.merge(entity));
+        }
+        tx.commit();
+    } catch (RuntimeException ex) {
+        if(tx!=null && tx.isActive())
+            tx.rollback();
+        throw ex;
+    }
+  }
+}
+```
+So the app become:
+```java
+package it.polito.oop.orm;
+
+import java.sql.SQLException;
+import java.time.LocalDate;
+import jakarta.persistence.EntityManager;
+
+public class App {
+
+    void main() throws SQLException{
+
+        GenericRepository<Vehicle,Long> vehicles = new GenericRepository<>(Vehicle.class);
+        GenericRepository<RegCertificate,Long> certificates = new GenericRepository<>(RegCertificate.class);
+        GenericRepository<VehicleInspection,Long> inspections = new GenericRepository<>(VehicleInspection.class);
+        
+        Vehicle v1 = new Vehicle("Ford", "Kuda", "Paul Red");
+        RegCertificate r1 = new RegCertificate("AA234BB", 123, 70);
+        VehicleInspection i1 = new VehicleInspection(v1, "aa12", LocalDate.of(2024,10,20));
+        VehicleInspection i2 = new VehicleInspection(v1, "aa34", LocalDate.of(2026,10,20));
+
+        // saving
+        certificates.save(r1);
+        v1.setCertificate(r1);
+        vehicles.save(v1);          
+        inspections.save(i1, i2);   
+
+        //---- later ...
+
+        Vehicle loaded = vehicles.findById(1L)
+                         .orElseThrow();
+        
+        IO.println(loaded);
+        IO.println(loaded.getCertificate());
+    }
+
+}
+```
+##### Typed Repository
+While a Generic Repository provides common CRUD operations for any entity, a Typed Repository is a specialized implementation for a **specific entity type.**
+
+It extends the Generic Repository and allows defining custom queries tailored to the entity’s attributes and business logic
+
+This approach ensures a structured separation of concerns, keeping generic persistence logic in the Generic Repository and custom queries in the Typed Repository
+
+
+```java
+//VehicleRepo.java
+package it.polito.oop.orm;
+
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.TypedQuery;
+
+//Extends the GenericRepository
+public class VehicleRepo extends GenericRepository<Vehicle,Long> {
+
+    public VehicleRepo(){
+        super(Vehicle.class);
+    }
+
+    public Vehicle getByPlate(String plate){
+        try(EntityManager em = JPAUtil.getEntityManager()){
+            TypedQuery<Vehicle> query = em.createQuery(
+                "select v from Vehicle v where v.certificate.plateNumber = :plate", Vehicle.class);
+            query.setParameter("plate", plate);
+            return query.getSingleResult();
+        }
+    }
+
+    // come getByPlate, ma carica anche le ispezioni (join fetch)
+    public Vehicle getByPlateWithInspections(String plate){
+        try(EntityManager em = JPAUtil.getEntityManager()){
+            TypedQuery<Vehicle> query = em.createQuery(
+                "select distinct v from Vehicle v left join fetch v.inspections " +
+                "where v.certificate.plateNumber = :plate", Vehicle.class);
+            query.setParameter("plate", plate);
+            return query.getSingleResult();
+        }
+    }
+}
+```
+
+Main become:
+```java
+package it.polito.oop.orm;
+
+import java.sql.SQLException;
+import java.time.LocalDate;
+
+public class App {
+
+    void main() throws SQLException{
+
+        VehicleRepo vehicles = new VehicleRepo();
+        GenericRepository<RegCertificate,Long> certificates = new GenericRepository<>(RegCertificate.class);
+        GenericRepository<VehicleInspection,Long> inspections = new GenericRepository<>(VehicleInspection.class);
+
+        
+        Vehicle v1 = new Vehicle("Ford", "Kuda", "Paul Red");
+        RegCertificate r1 = new RegCertificate("AA234BB", 123, 70);
+        VehicleInspection i1 = new VehicleInspection(v1, "aa12", LocalDate.of(2024,10,20));
+        VehicleInspection i2 = new VehicleInspection(v1, "aa34", LocalDate.of(2026,10,20));
+
+        // saving
+        certificates.save(r1);
+        v1.setCertificate(r1);
+        vehicles.save(v1);
+        inspections.save(i1, i2);
+
+        //---- later ...
+
+        // query by plate
+        Vehicle found = vehicles.getByPlate("AA234BB");
+        IO.println(found);
+
+        // query with inspections
+        Vehicle withInspections = vehicles.getByPlateWithInspections("AA234BB");
+        IO.println(withInspections);
+        for (VehicleInspection i : withInspections.getInspections())
+            IO.println(" - " + i);
+    }
 }
 ```
